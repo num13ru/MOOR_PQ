@@ -37,6 +37,28 @@ cd MOOR_PQ && make
 curl -x socks5h://127.0.0.1:9050 http://example.com
 ```
 
+### Local Docker test network
+
+The Compose stack builds an isolated enclave with one directory authority,
+three distinct relays (guard, middle, exit), and a client proxy on port 9050.
+
+```bash
+docker build -t moor .
+docker compose up -d
+docker compose logs -f client
+
+# After the client reports "built: 3 hops":
+curl -x socks5h://127.0.0.1:9050 http://example.com
+```
+
+Stop it with `docker compose down`.
+
+The stack deliberately enables `MOOR_TEST_ALLOW_PRIVATE_NETWORK=1` and lowers
+relay-admission PoW to difficulty 8 so a private-address enclave can bootstrap
+quickly. This switch relaxes DA admission, relay-to-relay private-address
+extension, and fresh guard aging only. Do not enable it on a public DA or relay.
+Private exit destinations and DNS-rebinding protections remain enforced.
+
 One-command relay setup:
 
 ```bash

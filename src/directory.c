@@ -53,6 +53,13 @@ void moor_set_trusted_da_keys(const moor_da_entry_t *da_list, int num_das) {
 /* GeoIP database pointer -- set by moor_da_set_geoip() */
 static moor_geoip_db_t *g_da_geoip = NULL;
 
+/* Development-only escape hatch for an isolated, private-address enclave.
+ * This must never be enabled on a public directory authority. */
+static int private_test_network_enabled(void) {
+    const char *value = getenv("MOOR_TEST_ALLOW_PRIVATE_NETWORK");
+    return value != NULL && strcmp(value, "1") == 0;
+}
+
 void moor_da_set_geoip(moor_geoip_db_t *db) { g_da_geoip = db; }
 
 /* Consensus lock helpers -- all mutations to consensus data go through these */
@@ -446,9 +453,14 @@ static int da_add_relay_unlocked(moor_da_config_t *config,
     }
 
     /* Reject relays advertising private/reserved addresses */
-    if (da_is_private_address(desc->address)) {
+    if (da_is_private_address(desc->address) &&
+        !private_test_network_enabled()) {
         LOG_WARN("DA: rejecting descriptor with private address %s", desc->address);
         return -1;
+    }
+    if (da_is_private_address(desc->address)) {
+        LOG_WARN("DA: accepting private relay %s because "
+                 "MOOR_TEST_ALLOW_PRIVATE_NETWORK=1", desc->address);
     }
 
     /* Reject banned relays: check $data_dir/banned_relays file.
@@ -520,7 +532,12 @@ static int da_add_relay_unlocked(moor_da_config_t *config,
      * MiddleOnly survive as genuine self-declarations. All stripped bits are
      * excluded from the descriptor signature (signed_flags mask), so this
      * mutation is signature-safe on DA-to-DA sync. */
-    const uint32_t DA_STRIP_MASK = NODE_FLAGS_DA_ASSIGNED;
+    uint32_t DA_STRIP_MASK = NODE_FLAGS_DA_ASSIGNED;
+    /* A fresh local enclave cannot wait the production 15-minute liveness
+     * probe or 24-hour guard-aging floor. Preserve explicitly declared
+     * Running and Guard only in test mode. */
+    if (private_test_network_enabled())
+        DA_STRIP_MASK &= ~(NODE_FLAG_RUNNING | NODE_FLAG_GUARD);
     if (desc_local.flags & DA_STRIP_MASK) {
         LOG_INFO("DA: stripped self-declared role flags 0x%x from %s "
                  "(Running/Guard/Auth/Fast/Stable/BadExit are DA-assigned)",
@@ -2135,8 +2152,16 @@ static int da_dispatch_request(int client_fd, moor_da_config_t *config,
              * which logs a loud warning at startup. This prevents a DA from
              * being silently configured down to a near-free Sybil cost. */
             size_t remaining = len - (size_t)desc_len;
-            int pow_diff = (config->pow_difficulty >= MOOR_POW_DEFAULT_DIFFICULTY) ?
-                           config->pow_difficulty : MOOR_POW_DEFAULT_DIFFICULTY;
+            int pow_diff;
+            if (private_test_network_enabled() && config->pow_difficulty > 0) {
+                /* Explicit test mode may lower admission cost so all local
+                 * relays register before the client's startup consensus. */
+                pow_diff = config->pow_difficulty;
+            } else {
+                pow_diff =
+                    (config->pow_difficulty >= MOOR_POW_DEFAULT_DIFFICULTY) ?
+                    config->pow_difficulty : MOOR_POW_DEFAULT_DIFFICULTY;
+            }
             if (remaining < 16) {
                 LOG_WARN("DA: rejecting relay with missing PoW data");
                 send(client_fd, "ERR\n", 4, MSG_NOSIGNAL);
@@ -4417,7 +4442,9 @@ void moor_da_compute_flags_statistical(moor_da_config_t *config) {
      * network requires at least DA_GUARD_BOOTSTRAP_TIME_KNOWN (24h); mature
      * networks (>= 100 relays) still require the full 8-day floor. */
     uint64_t guard_tk = time_knowns[n_active / 8];
-    if (n_active >= 100) {
+    if (private_test_network_enabled()) {
+        guard_tk = 0;
+    } else if (n_active >= 100) {
         if (guard_tk < DA_GUARD_MIN_TIME_KNOWN)
             guard_tk = DA_GUARD_MIN_TIME_KNOWN;
     } else {
@@ -4457,7 +4484,11 @@ void moor_da_compute_flags_statistical(moor_da_config_t *config) {
          * small network genuinely has no relay meeting the floor, operators
          * should seed DA config with pinned guards rather than trusting
          * self-declaration. */
-        if ((r->flags & NODE_FLAG_GUARD) &&
+        if (private_test_network_enabled() &&
+            (r->flags & NODE_FLAG_GUARD) && active) {
+            /* Preserve the explicitly declared guard in an isolated test
+             * enclave; production still requires all criteria below. */
+        } else if ((r->flags & NODE_FLAG_GUARD) &&
             (r->flags & NODE_FLAG_FAST) &&
             (r->flags & NODE_FLAG_STABLE) &&
             eff_bw >= guard_bw_threshold &&

@@ -1,0 +1,88 @@
+# MOOR same-version test network: 1 DA + 3 relays + 1 client, one image.
+# All startup logic lives in docker/entrypoint.sh (mounted at /scripts).
+services:
+  da:
+    image: moor
+    user: root
+    environment:
+      MOOR_TEST_ALLOW_PRIVATE_NETWORK: "1"
+    entrypoint: ["/bin/sh"]
+    command: ["/scripts/entrypoint.sh", "da"]
+    volumes:
+      - enclave:/enclave
+      - ./docker:/scripts:ro
+    networks:
+      moor:
+        ipv4_address: 172.28.0.10
+
+  relay1:
+    image: moor
+    environment:
+      MOOR_TEST_ALLOW_PRIVATE_NETWORK: "1"
+    entrypoint: ["/bin/sh"]
+    command: ["/scripts/entrypoint.sh", "relay", "guard", "172.28.0.20", "guard"]
+    volumes:
+      - enclave:/enclave
+      - ./docker:/scripts:ro
+    depends_on:
+      - da
+    networks:
+      moor:
+        ipv4_address: 172.28.0.20
+
+  relay2:
+    image: moor
+    environment:
+      MOOR_TEST_ALLOW_PRIVATE_NETWORK: "1"
+    entrypoint: ["/bin/sh"]
+    command: ["/scripts/entrypoint.sh", "relay", "middle", "172.28.0.21", "middle"]
+    volumes:
+      - enclave:/enclave
+      - ./docker:/scripts:ro
+    depends_on:
+      - da
+    networks:
+      moor:
+        ipv4_address: 172.28.0.21
+
+  relay3:
+    image: moor
+    environment:
+      MOOR_TEST_ALLOW_PRIVATE_NETWORK: "1"
+    entrypoint: ["/bin/sh"]
+    command: ["/scripts/entrypoint.sh", "relay", "exit", "172.28.0.22", "exit"]
+    volumes:
+      - enclave:/enclave
+      - ./docker:/scripts:ro
+    depends_on:
+      - da
+    networks:
+      moor:
+        ipv4_address: 172.28.0.22
+
+  client:
+    image: moor
+    environment:
+      - MOOR_DEBUG_CBUILD=1
+    entrypoint: ["/bin/sh"]
+    command: ["/scripts/entrypoint.sh", "client"]
+    volumes:
+      - enclave:/enclave
+      - ./docker:/scripts:ro
+    ports:
+      - "9050:9050"
+    depends_on:
+      - da
+    networks:
+      moor:
+        ipv4_address: 172.28.0.30
+
+networks:
+  moor:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+
+volumes:
+  enclave:
